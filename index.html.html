@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Ultimate Random Meme Button</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  :root{--bg:#0b0b0f}
+  html,body{height:100%;margin:0;background:var(--bg);font-family:Inter,Arial,sans-serif;overflow:hidden;color:#fff}
+  #center{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9999;pointer-events:auto}
+  #button{width:190px;height:190px;border-radius:50%;background:radial-gradient(circle at 30% 30%, #ff6b6b, #b30000);box-shadow:0 30px 80px rgba(179,0,0,0.35), inset 0 0 40px rgba(0,0,0,0.25);cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:800;user-select:none}
+  #button:active{transform:scale(.94)}
+  #area{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:600}
+  .ui{position:fixed;left:12px;top:12px;z-index:10000}
+  .ui button{padding:8px 12px;margin-right:6px;border-radius:8px;border:none;background:#222;color:#fff;cursor:pointer}
+  .msg{position:absolute;font-weight:800;text-align:center;pointer-events:none;mix-blend-mode:screen}
+  .particle{position:absolute;pointer-events:none;will-change:transform,opacity}
+  .miniBtn{position:absolute;width:64px;height:64px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:10001}
+  .shake{animation:shake .45s}
+  @keyframes shake{0%{transform:translate(0)}25%{transform:translate(12px,-6px)}50%{transform:translate(-10px,8px)}75%{transform:translate(6px,-4px)}100%{transform:translate(0)}}
+  canvas#fx{position:fixed;inset:0;pointer-events:none;z-index:900}
+  #soundToggle{position:fixed;right:12px;top:12px;z-index:10000}
+  /* helper fade */
+  .fadeInOut{animation:fadeInOut 2.2s forwards}
+  @keyframes fadeInOut{0%{opacity:0;transform:scale(.5) translateY(20px)}20%{opacity:1;transform:scale(1)}80%{opacity:1}100%{opacity:0;transform:scale(1) translateY(-60px)}}
+</style>
+</head>
+<body>
+
+<div id="center"><div id="button" aria-label="Random button">PRESS</div></div>
+<div id="area" aria-hidden="true"></div>
+<canvas id="fx"></canvas>
+
+<div class="ui">
+  <button id="clear">Clear Persistent</button>
+  <button id="rare">Force Rare</button>
+  <button id="resetBtn">Reset Position</button>
+</div>
+
+<div id="soundToggle" style="z-index:10000">
+  <label style="font-size:13px;"><input id="soundEnable" type="checkbox" checked> Sound</label>
+</div>
+
+<script>
+/* ======= Ultimate Random Button Engine =======
+   - Procedural audio (WebAudio)
+   - Many procedural visual effects with parameter variation
+   - Rarity tiers and combinatorial generation so it feels like 1000+ events
+   - Mini-buttons spawn and are clickable (pointer-events enabled)
+   - Persistent items survive until "Clear Persistent"
+   ======= */
+
+const button = document.getElementById('button');
+const area = document.getElementById('area');
+const fxCanvas = document.getElementById('fx');
+const fxCtx = fxCanvas.getContext('2d');
+let w=innerWidth,h=innerHeight;
+fxCanvas.width = w; fxCanvas.height = h;
+
+// helpers
+const rand = (a,b)=>Math.random()*(b-a)+a;
+const rInt = (a,b)=>Math.floor(rand(a,b));
+const pick = arr => arr[rInt(0,arr.length)];
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+const uid = (()=>{let id=0;return ()=>++id})();
+
+// sound engine (minimal procedural instruments)
+const audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+let soundEnabled = document.getElementById('soundEnable').checked;
+document.getElementById('soundEnable').onchange = e => {
+  soundEnabled = e.target.checked;
+  if(soundEnabled && audioCtx.state==='suspended'){ audioCtx.resume(); }
+};
+
+// simple play tone
+function playTone(freq, type='sine', dur=0.2, gain=0.15, decay=0.02){
+  if(!soundEnabled) return;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type;
+  o.frequency.value = freq;
+  g.gain.setValueAtTime(gain, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur + decay);
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start(); o.stop(audioCtx.currentTime + dur + decay);
+}
+
+// noise burst
+function playNoise(duration=0.25, volume=0.2){
+  if(!soundEnabled) return;
+  const bufferSize = audioCtx.sampleRate * duration;
+  const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for(let i=0;i<bufferSize;i++) data[i] = (Math.random()*2-1) * Math.pow(1 - i/bufferSize, 2);
+  const src = audioCtx.createBufferSource();
+  src.buffer = buffer;
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(volume, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+  src.connect(g); g.connect(audioCtx.destination);
+  src.start(); src.stop(audioCtx.currentTime + duration + 0.05);
+}
+
+// melodic chirp
+function chirp(base=440, steps=5){
+  if(!soundEnabled) return;
+  let t=0;
+  for(let i=0;i<steps;i++){
+    setTimeout(()=> playTone(base * (1 + i*0.08), 'sine', 0.08, 0.09), i*80);
+    t += 80;
+  }
+}
+
+// visuals helpers
+function mkElem(tag, cls){ const e=document.createElement(tag); if(cls) e.className=cls; return e; }
+function randColor(){ return `hsl(${rInt(0,360)}deg 100% ${rInt(35,70)}%)`; }
+
+// set area pointer-events none so it never blocks the big button
+area.style.pointerEvents = 'none';
+
+// ensure center (button parent) remains on top click-wise; area elements with interaction must set pointer-events
+document.getElementById('center').style.zIndex = 99999;
+
+// ================= EFFECT PRIMITIVES ==================
+
+// pop text with many variants
+function popText({text, size=60, color=null, x=null, y=null, font=null, life=2200, styleVariants=0}={}){
+  const e = mkElem('div','msg');
+  e.textContent = text || pick(memeTexts);
+  e.style.fontSize = size + 'px';
+  e.style.color = color || randColor();
+  e.style.left = (x!==null?x:rand(8,82)) + 'vw';
+  e.style.top  = (y!==null?y:rand(8,82)) + 'vh';
+  e.style.fontFamily = font || pick(fonts);
+  e.style.textShadow = `0 2px 0 rgba(0,0,0,0.6)`;
+  e.classList.add('fadeInOut');
+  e.style.pointerEvents = 'none';
+  area.appendChild(e);
+  setTimeout(()=>e.remove(), life);
+  // sound variation
+  if(Math.random() < 0.6) playTone(rInt(220,880), pick(['sine','square','sawtooth']), 0.12, 0.06);
+}
+
+// confetti / particle burst (emoji or color)
+function particleBurst({count=30, emoji=null, sizeRange=[18,48], x=null, y=null, life=3500}={}){
+  const sx = (x!==null) ? x : rand(10,90);
+  const sy = (y!==null) ? y : rand(20,80);
+  for(let i=0;i<count;i++){
+    const p = mkElem('div','particle');
+    p.style.left = sx + 'vw';
+    p.style.top = sy + 'vh';
+    p.style.fontSize = rInt(sizeRange[0], sizeRange[1]) + 'px';
+    p.style.opacity = 1;
+    p.style.transform = `translate(0,0) rotate(${rInt(0,360)}deg)`;
+    p.style.transition = `transform ${rand(0.9, 2.2)}s cubic-bezier(.2,.8,.2,1), opacity ${rand(0.9,2.2)}s`;
+    p.style.willChange = 'transform,opacity';
+    p.innerHTML = emoji || pick(emojiPool);
+    area.appendChild(p);
+    // compute random travel
+    const tx = rand(-40,40);
+    const ty = rand(20,120);
+    setTimeout(()=>{ p.style.transform = `translate(${tx}vw, ${ty}vh) rotate(${rInt(0,720)}deg)`; p.style.opacity = 0; }, 10);
+    setTimeout(()=>p.remove(), life + rInt(0,400));
+  }
+  // small sound
+  playNoise(0.12, 0.06);
+}
+
+// full-screen flash of color
+function colorFlash(col=null, dur=380){
+  const f = mkElem('div'); f.className='flash'; f.style.background = col||randColor();
+  document.body.appendChild(f);
+  setTimeout(()=>f.remove(), dur+80);
+  playNoise(0.06, 0.08);
+}
+
+// shake the screen once
+function screenShake(intensity=1){
+  document.body.classList.add('shake');
+  setTimeout(()=>document.body.classList.remove('shake'), 420 * intensity);
+  playNoise(0.06*intensity, 0.08*intensity);
+}
+
+// spawn a persistent item (stays on screen)
+function spawnPersistent({emoji=null, x=null, y=null, size=80}={}){
+  const el = mkElem('div'); el.textContent = emoji || pick(emojiPool);
+  el.style.position = 'absolute';
+  el.style.left = (x!==null?x:rand(5,85)) + 'vw';
+  el.style.top = (y!==null?y:rand(10,80)) + 'vh';
+  el.style.fontSize = (size||rInt(48,140)) + 'px';
+  el.style.pointerEvents = 'auto'; // allow interaction
+  el.style.zIndex = 9990;
+  // clicking persistent item triggers a mini effect
+  el.onclick = () => { popText({text: 'BOOP!', x: parseFloat(el.style.left), y: parseFloat(el.style.top)}); playTone(rInt(220,660), 'square', 0.12, 0.08) };
+  area.appendChild(el);
+  return el;
+}
+
+// spawn a mini-button (clickable) that also causes random events
+function spawnMiniButton({x=null, y=null, label='!'}={}){
+  const b = mkElem('div','miniBtn');
+  b.style.left = (x!==null?x:rand(6,92)) + 'vw';
+  b.style.top  = (y!==null?y:rand(6,92)) + 'vh';
+  b.style.background = `radial-gradient(circle, ${randColor()}, ${randColor()})`;
+  b.textContent = label;
+  b.style.fontWeight = 800;
+  b.style.display = 'flex'; b.style.alignItems = 'center'; b.style.justifyContent = 'center';
+  b.style.boxShadow = `0 10px 30px rgba(0,0,0,0.45)`;
+  b.onclick = (ev)=>{
+    ev.stopPropagation();
+    runRandomEvents({count: rInt(1,4), rarityBoost:0.0});
+    playTone(rInt(300,900),'square',0.14,0.09);
+  };
+  // mini buttons must accept pointer events
+  b.style.pointerEvents = 'auto';
+  area.appendChild(b);
+  // auto remove occasionally
+  setTimeout(()=>{ if(Math.random()<0.65) b.remove(); }, rInt(5000, 30000));
+  return b;
+}
+
+// draw canvas fireworks (fast particle use)
+function fireworksBurst(xPx=null,yPx=null, count=36){
+  const cx = xPx!==null?xPx: rInt(100, w-100);
+  const cy = yPx!==null?yPx: rInt(100, h-200);
+  const particles = [];
+  for(let i=0;i<count;i++){
+    particles.push({
+      x: cx,
+      y: cy,
+      vx: Math.cos(i/count*2*Math.PI) * rand(1,8),
+      vy: Math.sin(i/count*2*Math.PI) * rand(1,8),
+      life: rand(600,1400),
+      color: randColor()
+    });
+  }
+  const start = performance.now();
+  function tick(t){
+    const dt = t - start;
+    fxCtx.clearRect(0,0,w,h);
+    let alive = false;
+    for(const p of particles){
+      const age = dt;
+      if(age < p.life){
+        alive = true;
+        const progress = age / p.life;
+        const x = p.x + p.vx * progress * 12;
+        const y = p.y + p.vy * progress * 12 + progress*progress*30;
+        fxCtx.fillStyle = p.color;
+        fxCtx.beginPath();
+        fxCtx.arc(x, y, Math.max(1, (1-progress)*5), 0, Math.PI*2);
+        fxCtx.fill();
+      }
+    }
+    if(alive) requestAnimationFrame(tick);
+    else fxCtx.clearRect(0,0,w,h);
+  }
+  requestAnimationFrame(tick);
+  // sound
+  playNoise(0.12, 0.08);
+}
+
+// invert colors briefly
+function invertScreen(duration=700){
+  document.documentElement.style.filter = 'invert(1) hue-rotate(180deg)';
+  setTimeout(()=>document.documentElement.style.filter = '', duration);
+  playTone(120 + Math.random()*240, 'sawtooth', 0.2, 0.12);
+}
+
+// slow-motion (visually) for a bit (we'll slow CSS-transitions by adding a class and scaling animation durations)
+let slowMotionTimer = null;
+function slowMotion(mult=0.45, ms=1200){
+  document.documentElement.style.transition = `all ${ms}ms ease`;
+  document.body.style.opacity = 0.95;
+  // give impression of slowness with a CSS scale on the button
+  button.style.transform = 'scale(0.98)';
+  clearTimeout(slowMotionTimer);
+  slowMotionTimer = setTimeout(()=>{ document.body.style.opacity='1'; button.style.transform=''; document.documentElement.style.transition=''; }, ms);
+  playTone(220, 'sine', 0.35, 0.1);
+}
+
+// crazy grow/shrink animation on button
+function pulseButton(times=4){
+  let t=0;
+  const id = setInterval(()=>{ button.style.transform=`scale(${1 + 0.08*Math.sin(t)})`; t+=0.3; if(t>times){ clearInterval(id); button.style.transform=''; } }, 90);
+  playTone(600, 'square', 0.18, 0.08);
+}
+
+// generate "image" from text as data URL (SVG) so images never fail
+function genTextImage(text, size=160, bg=null, color=null){
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${size}' height='${size}'><rect width='100%' height='100%' fill='${bg||"transparent"}'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' font-size='${size/6}' font-family='Impact,Arial' fill='${color||"#fff"}'>${text}</text></svg>`;
+  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+}
+
+// spawn text-image sticker that persists
+function spawnSticker(text){
+  const img = new Image();
+  img.src = genTextImage(text, 220, null, randColor());
+  img.style.position = 'absolute';
+  img.style.left = rand(6,86)+'vw';
+  img.style.top = rand(6,86)+'vh';
+  img.style.width = rInt(80,180)+'px';
+  img.style.pointerEvents = 'auto';
+  img.style.zIndex = 9990;
+  img.onclick = ()=>{
+    popText({text, x: parseFloat(img.style.left), y: parseFloat(img.style.top), size: 40});
+    playTone(300, 'sine', 0.12, 0.08);
+  };
+  area.appendChild(img);
+  return img;
+}
+
+// ultra-rare boss event
+function bossEvent(){
+  popText({text: "ULTRA RARE BOSS", size:72, color:'#ffd700'});
+  particleBurst({count:120, emoji:'💥', sizeRange:[30,90]});
+  fireworksBurst(w/2, h/3, 160);
+  spawnMiniButton({x:45,y:35,label:'B'});
+  spawnPersistent({emoji:'👑', size:140, x:45, y:40});
+  playNoise(0.4, 0.4);
+}
+
+// ================= MEME CONTENT =================
+const fonts = ["Impact","Arial","Verdana","Comic Sans MS","Georgia","Trebuchet MS"];
+const memeTexts = [
+  "SKIBIDI TOILET","OHIO","SIGMA MOVE","RIZZ","AMOGUS","I SEE YOU","BRUH","GIGACHAD",
+  "NO CAP","LOL WUT","BIG YIKES","EZ","PRESS AGAIN","YOU MAD?", "BOUNCE", "SIMP", "POG",
+  "BAKA", "WOOF", "MEOW", "WHAT THE", "YEET","FLEX","WACK","OWNED","SUS","RANDO"
+];
+const emojiPool = ["⭐","🎉","🔥","💥","💀","🍕","🚀","😎","😂","🐱","🐶","👑","🍉","🎈","💎","🌈"];
+
+// ================= RANDOMNESS / RARITY SYSTEM =================
+
+// define lots of "effect factories" which produce many variants
+const effectFactories = [
+  {fn: ()=> popText({text:pick(memeTexts), size:rInt(32,96)}), weight:30},          // common
+  {fn: ()=> particleBurst({count:rInt(20,80), emoji:pick(emojiPool), sizeRange:[14,64]}), weight:30},
+  {fn: ()=> colorFlash(), weight:25},
+  {fn: ()=> { spawnMiniButton(); }, weight:18},
+  {fn: ()=> { spawnPersistent({emoji:pick(emojiPool), size:rInt(48,160)}); }, weight:18},
+  {fn: ()=> moveButton(), weight:16},
+  {fn: ()=> { popText({text:'MEME!', size: rInt(40,110), color:randColor()}); playTone(rInt(300,900),'square',0.12,0.08); }, weight:20},
+  {fn: ()=> fireworksBurst(null,null, rInt(24,80)), weight:12},
+  {fn: ()=> invector(), weight:8},
+  {fn: ()=> spawnSticker(pick(memeTexts)), weight:12},
+  {fn: ()=> { popText({text:'RARE', size:70, color:'#ff55ff'}); particleBurst({count:80, emoji: '✨'}); }, weight:8},
+  {fn: ()=> { slowMotion(0.4, 1200); }, weight:7},
+  {fn: ()=> { pulseButton(6); }, weight:8},
+  {fn: ()=> { screenShake(1 + Math.random()*1.6); }, weight:10},
+  {fn: ()=> bossEvent(), weight:1} // ultra-rare
+];
+
+// some specialized low-level effects used above
+function invector(){ invertScreen(900); particleBurst({count:50, emoji:'💀'}); playTone(110, 'sawtooth', 0.28, 0.2); }
+
+// helper: weighted choice
+function weightedPick(list){
+  const sum = list.reduce((s,it)=>s+it.weight,0);
+  let r = Math.random()*sum;
+  for(const it of list){
+    if(r < it.weight) return it.fn;
+    r -= it.weight;
+  }
+  return list[0].fn;
+}
+
+// run N random events composed with variants; rarityBoost increases chance to pick rarer items
+function runRandomEvents({count= rInt(1,4), rarityBoost=0}={}){
+  // make count operations, but each op may itself spawn sub-effects
+  for(let i=0;i<count;i++){
+    // sometimes we spawn combinatory multi-effects to greatly expand space
+    const pickFn = weightedPick(effectFactories);
+    // small chance for "combo" - trigger a handful more
+    const combo = Math.random() < 0.12;
+    pickFn();
+    if(combo){
+      const extra = rInt(2,6);
+      for(let k=0;k<extra;k++){
+        const f = weightedPick(effectFactories);
+        // tiny delay for nicer feeling
+        setTimeout(()=>f(), k*90);
+      }
+    }
+  }
+}
+
+// ================== RARE FORCE & CLEAR UI ==================
+document.getElementById('clear').onclick = ()=>{
+  // remove persistent interactive elements (miniBtn & images) but not fx particles currently animating
+  Array.from(area.children).forEach(ch=>{
+    if(ch.classList && (ch.classList.contains('miniBtn') || ch.tagName==='IMG' || ch.textContent.length===1)) ch.remove();
+  });
+};
+document.getElementById('rare').onclick = ()=> { bossEvent(); };
+document.getElementById('resetBtn').onclick = ()=>{
+  document.getElementById('center').style.left = '50%';
+  document.getElementById('center').style.top = '50%';
+  document.getElementById('center').style.transform = 'translate(-50%,-50%)';
+};
+
+// ================= main button click =================
+let lastClick = 0;
+button.addEventListener('click', async (e)=>{
+  // resume audio context on user gesture
+  if(audioCtx.state === 'suspended') await audioCtx.resume();
+
+  // make the click feel different based on time between clicks
+  const now = performance.now();
+  const dt = now - lastClick;
+  lastClick = now;
+
+  // decide count and rarity: faster clicking increases chance for combos
+  let baseCount = dt < 180 ? rInt(2,5) : rInt(1,3);
+  let rarityBoost = dt < 80 ? 0.4 : 0; // rapid spam increases combo/rare chance
+  // random extra bias
+  if(Math.random() < 0.02) rarityBoost += 1.2; // ultra rare sudden
+
+  runRandomEvents({count: baseCount, rarityBoost});
+  // also activate small audio feedback
+  chirp(220 + Math.random()*360, rInt(3,6));
+});
+
+// also allow space/enter to press; focus friendly
+window.addEventListener('keydown', e=>{
+  if(e.code === 'Space' || e.key === 'Enter'){ button.click(); e.preventDefault(); }
+});
+
+// ensure responsive canvas
+window.addEventListener('resize', ()=>{ w=innerWidth; h=innerHeight; fxCanvas.width=w; fxCanvas.height=h; });
+
+// small initialization visuals
+popText({text:'Press the red button', size:28, color:'#ffddd0', x:45, y:30});
+particleBurst({count:22, emoji:'🎉', sizeRange:[18,40]});
+playTone(680,'sine',0.14,0.08);
+
+// ================= Accessibility: touch support for mini button spawns on longpress ===========
+let touchTimer = null;
+button.addEventListener('touchstart', ()=>{
+  touchTimer = setTimeout(()=>{ spawnMiniButton({x:rand(30,70), y:rand(30,70)}); }, 700);
+});
+button.addEventListener('touchend', ()=>{ clearTimeout(touchTimer); });
+
+// ================= END =================
+</script>
+</body>
+</html>
